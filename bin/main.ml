@@ -103,7 +103,7 @@ let usage_text () =
   {|ixtty - libvterm-backed PTY and TUI inspection CLI for AI agents
 
 Usage:
-  ixtty open     [--session NAME] [--rows 24] [--cols 80] [--cwd DIR] [--env K=V] [--wait-ms 250] [--replace] -- <cmd> [args...]
+  ixtty open     [--session NAME] [--rows 24] [--cols 80] [--cwd DIR] [--env K=V] [--wait-ms 250] [--replace] [--unsandboxed] -- <cmd> [args...]
   ixtty screen   [--session NAME] [--format plain|styled|cells] [--scrollback N] [--diff] [--max-lines N] [--row R] [--rect r1,c1,r2,c2]
   ixtty send     [--session NAME] [--enter] [--paste] [--wait-ms 150] "<text>"
   ixtty key      [--session NAME] [--repeat N] [--wait-ms 150] <key> [<key>...]
@@ -118,14 +118,19 @@ Usage:
   ixtty handoff  [--session NAME] [--reason "..."]
   ixtty attach   [--session NAME]
   ixtty close    [--session NAME] [--all]
-  ixtty serve    [--sandbox auto|srt|none] [--no-sandbox] [--sandbox-cmd CMD] [--srt-settings PATH] [--allow-cwd DIR]... [--idle-timeout S] [--foreground] [--status] [--stop]
+  ixtty serve    [--sandbox auto|srt|none] [--no-sandbox] [--sandbox-cmd CMD] [--srt-settings PATH] [--allow-cwd DIR]... [--forbid-unsandboxed] [--idle-timeout S] [--foreground] [--status] [--stop]
   ixtty --version
 |}
 ;;
 
-let rpc_call ~session ~auto_start ?timeout_s req =
+let rpc_call ~session ~auto_start ?(admin = false) ?timeout_s req =
   let slug = Session_slug.sanitize session in
-  match%bind Ixtty_daemon.resolve_target_socket ~slug ~auto_start_session:auto_start with
+  let%bind resolved =
+    if admin
+    then Ixtty_daemon.resolve_admin_socket ~slug
+    else Ixtty_daemon.resolve_target_socket ~slug ~auto_start_session:auto_start
+  in
+  match resolved with
   | Error env_fail -> print_env_and_exit env_fail
   | Ok sock_path ->
     (match%bind
@@ -149,6 +154,7 @@ let cmd_open args =
   let env = ref [] in
   let wait_ms = ref 250 in
   let replace = ref false in
+  let unsandboxed = ref false in
   let rec parse = function
     | [] -> Ok []
     | "--" :: rest -> Ok rest
@@ -177,6 +183,9 @@ let cmd_open args =
     | "--replace" :: rest ->
       replace := true;
       parse rest
+    | "--unsandboxed" :: rest ->
+      unsandboxed := true;
+      parse rest
     | flag :: _ when String.is_prefix flag ~prefix:"--" ->
       Error (sprintf "Unknown flag for open: %s (put command arguments after '--')" flag)
     | rest -> Ok rest
@@ -193,6 +202,7 @@ let cmd_open args =
     rpc_call
       ~session:!session
       ~auto_start:true
+      ~admin:!unsandboxed
       (Open
          { argv
          ; rows = !rows
@@ -201,6 +211,7 @@ let cmd_open args =
          ; env = List.rev !env
          ; wait_ms = !wait_ms
          ; replace = !replace
+         ; unsandboxed = !unsandboxed
          })
 ;;
 
@@ -658,6 +669,7 @@ let parse_serve_config args =
   let sandbox_mode = ref Sandbox_policy.Auto in
   let srt_settings = ref None in
   let allow_cwds = ref [] in
+  let allow_unsandboxed_admin = ref true in
   let idle_timeout_s = ref 0 in
   let foreground = ref false in
   let status_only = ref false in
@@ -679,6 +691,9 @@ let parse_serve_config args =
       parse rest
     | "--allow-cwd" :: v :: rest ->
       allow_cwds := v :: !allow_cwds;
+      parse rest
+    | "--forbid-unsandboxed" :: rest ->
+      allow_unsandboxed_admin := false;
       parse rest
     | "--idle-timeout" :: v :: rest ->
       Result.bind (parse_int_flag "--idle-timeout" v) ~f:(fun n ->
@@ -709,6 +724,7 @@ let parse_serve_config args =
     Ok
       ( resolved_sandbox
       , resolved_cwds
+      , !allow_unsandboxed_admin
       , !idle_timeout_s
       , !foreground
       , !status_only
@@ -718,8 +734,16 @@ let parse_serve_config args =
 let cmd_serve args =
   match parse_serve_config args with
   | Error msg -> fail_contract ~code:"INVALID_SERVE_CONFIG" msg
-  | Ok (sandbox, allow_cwds, idle_timeout_s, foreground, status_only, stop_only) ->
+  | Ok
+      ( sandbox
+      , allow_cwds
+      , allow_unsandboxed_admin
+      , idle_timeout_s
+      , foreground
+      , status_only
+      , stop_only ) ->
     let sock_path = Ixtty_daemon.Paths.host_socket_path () in
+    let admin_sock_path = Ixtty_daemon.Paths.admin_socket_path () in
     let lock_path = Ixtty_daemon.Paths.host_lock_path () in
     if status_only
     then (
@@ -767,8 +791,10 @@ let cmd_serve args =
         { is_host = true
         ; sandbox
         ; allow_cwds
+        ; allow_unsandboxed_admin
         ; idle_timeout_s
         ; socket_path = sock_path
+        ; admin_socket_path = Some admin_sock_path
         ; lock_path
         }
       in
@@ -851,8 +877,10 @@ let cmd_session_daemon args =
     { is_host = false
     ; sandbox
     ; allow_cwds = []
+    ; allow_unsandboxed_admin = false
     ; idle_timeout_s = 600
     ; socket_path = sock_path
+    ; admin_socket_path = None
     ; lock_path
     }
   in

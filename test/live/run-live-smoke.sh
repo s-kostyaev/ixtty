@@ -55,13 +55,25 @@ IXTTY serve --stop >/dev/null
 echo "curses smoke: PASS"
 
 if command -v srt >/dev/null 2>&1; then
-  echo "=== 2. Real srt host-daemon sandbox smoke ==="
-  IXTTY serve --sandbox srt | jq -e '.ok == true and .result.sandbox.mode == "srt"' >/dev/null
-  IXTTY open --session srt_smoke --wait-ms 200 -- python3 -c 'import sys; print("SRT_TTY=" + str(sys.stdin.isatty()))' >/dev/null
-  IXTTY wait --session srt_smoke --text "SRT_TTY=True" --exit --timeout-ms 5000 | jq -e '.ok == true and .result.matched == true and .result.exit_code == 0' >/dev/null
-  IXTTY close --session srt_smoke >/dev/null
+  echo "=== 2. Real srt host-daemon sandbox + unsandboxed isolation smoke ==="
+  IXTTY serve --sandbox srt | jq -e '.ok == true and .result.sandbox.mode == "srt" and .result.allow_unsandboxed_admin == true' >/dev/null
+  # Start a long-running sandboxed session
+  IXTTY open --session srt_bg --wait-ms 200 -- python3 -c 'import time, sys; print("BG_READY", flush=True); time.sleep(30)' >/dev/null
+  IXTTY wait --session srt_bg --text "BG_READY" --timeout-ms 5000 >/dev/null
+  # Host opens an unsandboxed session without interrupting srt_bg
+  IXTTY open --unsandboxed --session host_unbox --wait-ms 200 -- python3 -c 'import sys; print("HOST_UNBOX_TTY=" + str(sys.stdin.isatty()))' >/dev/null
+  IXTTY wait --session host_unbox --text "HOST_UNBOX_TTY=True" --exit --timeout-ms 5000 | jq -e '.ok == true and .result.exit_code == 0' >/dev/null
+  IXTTY status --session host_unbox | jq -e '.result.sandbox.mode == "none"' >/dev/null
+  # Confirm sandboxed background session is STILL alive and running inside srt
+  IXTTY status --session srt_bg | jq -e '.ok == true and .result.running == true and .result.sandbox.mode == "srt"' >/dev/null
+  # Confirm an agent inside srt CANNOT open --unsandboxed (admin socket denied)
+  if srt -c "IXTTY_STATE_DIR='$TMP_DIR/state' '$BIN' open --unsandboxed --session hack -- echo nope" 2>/dev/null | jq -e '.ok == true' >/dev/null 2>&1; then
+    echo "ERROR: srt was unexpectedly allowed to open --unsandboxed!" >&2
+    exit 1
+  fi
+  IXTTY close --all >/dev/null
   IXTTY serve --stop >/dev/null
-  echo "srt smoke: PASS"
+  echo "srt + unsandboxed isolation smoke: PASS"
 else
   echo "srt not installed; skipping srt live smoke"
 fi

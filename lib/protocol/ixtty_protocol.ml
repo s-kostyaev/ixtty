@@ -63,8 +63,10 @@ let signal_of_string s =
 ;;
 
 (* IMPORTANT SECURITY INVARIANT:
-   None of these request variants include any sandbox-override or sandbox-disable field.
-   Sandbox policy is strictly configured on the host daemon (`ixtty serve`). *)
+   `unsandboxed = true` on `Open` is ALWAYS rejected on the agent-accessible
+   `sessions/host.sock`. It is accepted ONLY on the host-only `admin/control.sock`
+   (which is excluded from srt's allowUnixSockets) unless `--forbid-unsandboxed`
+   is set on `ixtty serve`. *)
 type request =
   | Open of
       { argv : string list
@@ -74,6 +76,7 @@ type request =
       ; env : (string * string) list
       ; wait_ms : int
       ; replace : bool
+      ; unsandboxed : bool
       }
   | Screen of
       { format : screen_format
@@ -165,7 +168,7 @@ let request_to_yojson ?session req =
   in
   let payload =
     match req with
-    | Open { argv; rows; cols; cwd; env; wait_ms; replace } ->
+    | Open { argv; rows; cols; cwd; env; wait_ms; replace; unsandboxed } ->
       [ "op", `String "open"
       ; "argv", `List (List.map argv ~f:(fun s -> `String s))
       ; "rows", `Int rows
@@ -173,6 +176,7 @@ let request_to_yojson ?session req =
       ; "env", `List (List.map env ~f:(fun (k, v) -> `List [ `String k; `String v ]))
       ; "wait_ms", `Int wait_ms
       ; "replace", `Bool replace
+      ; "unsandboxed", `Bool unsandboxed
       ]
       @ opt_field "cwd" (fun s -> `String s) cwd
     | Screen { format; scrollback; diff; max_lines; row; rect } ->
@@ -330,7 +334,8 @@ let request_of_yojson json =
         let%bind env = get_env_list fields "env" in
         let%bind wait_ms = get_int fields ~default:250 "wait_ms" in
         let%bind replace = get_bool fields ~default:false "replace" in
-        Ok (Open { argv; rows; cols; cwd; env; wait_ms; replace })
+        let%bind unsandboxed = get_bool fields ~default:false "unsandboxed" in
+        Ok (Open { argv; rows; cols; cwd; env; wait_ms; replace; unsandboxed })
       | "screen" ->
         let%bind fmt_s =
           match find_field fields "format" with

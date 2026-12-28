@@ -38,6 +38,7 @@ module Paths = struct
   ;;
 
   let sessions_root () = Filename.concat (state_root ()) "sessions"
+  let admin_root () = Filename.concat (state_root ()) "admin"
 
   let short_sock_path ~tag ~dir ~filename =
     let candidate = Filename.concat dir filename in
@@ -51,6 +52,10 @@ module Paths = struct
 
   let host_socket_path () =
     short_sock_path ~tag:"host" ~dir:(sessions_root ()) ~filename:"host.sock"
+  ;;
+
+  let admin_socket_path () =
+    short_sock_path ~tag:"adm" ~dir:(admin_root ()) ~filename:"control.sock"
   ;;
 
   let host_lock_path () = Filename.concat (sessions_root ()) "host.lock"
@@ -101,8 +106,10 @@ type daemon_config =
   { is_host : bool
   ; sandbox : Sandbox_policy.resolved
   ; allow_cwds : string list
+  ; allow_unsandboxed_admin : bool
   ; idle_timeout_s : int
   ; socket_path : string
+  ; admin_socket_path : string option
   ; lock_path : string
   }
 
@@ -456,8 +463,37 @@ let lookup_session st slug =
          ())
 ;;
 
-let handle_open st slug ~argv ~rows ~cols ~cwd ~env ~wait_ms ~replace =
-  if List.is_empty argv
+let handle_open
+      st
+      ~is_admin
+      slug
+      ~argv
+      ~rows
+      ~cols
+      ~cwd
+      ~env
+      ~wait_ms
+      ~replace
+      ~unsandboxed
+  =
+  if unsandboxed && not is_admin
+  then
+    return
+      (contract_err
+         ~code:"SANDBOX_BYPASS_DENIED"
+         ~message:"Unsandboxed sessions cannot be opened over the agent socket."
+         ~next:
+           "Open unsandboxed sessions only from the host outside the sandbox with `ixtty open \
+            --unsandboxed` (for example via host-approved `no_sandbox` execution in ellama)."
+         ())
+  else if unsandboxed && not st.config.allow_unsandboxed_admin
+  then
+    return
+      (contract_err
+         ~code:"UNSANDBOXED_FORBIDDEN"
+         ~message:"This host daemon was started with --forbid-unsandboxed."
+         ())
+  else if List.is_empty argv
   then return (contract_err ~code:"EMPTY_COMMAND" ~message:"No command provided to open" ())
   else if rows < 1 || rows > 500 || cols < 1 || cols > 500
   then
@@ -509,11 +545,16 @@ let handle_open st slug ~argv ~rows ~cols ~cwd ~env ~wait_ms ~replace =
        | Error env_fail -> return env_fail
        | Ok () ->
          (try
+            let session_sandbox =
+              if unsandboxed
+              then { Sandbox_policy.mode_name = "none"; strategy = Direct }
+              else st.config.sandbox
+            in
             let session =
               Session.create
                 ~slug
                 ~argv
-                ~sandbox:st.config.sandbox
+                ~sandbox:session_sandbox
                 ~env
                 ?cwd:resolved_cwd
                 ~rows
@@ -1228,12 +1269,23 @@ let handle_close st slug ~all =
            (`Assoc [ "session", `String slug; "closed", `Bool true ])))
 ;;
 
-let handle_request st ~session_opt req =
+let handle_request st ~is_admin ~session_opt req =
   st.last_rpc_at <- Time_float.now ();
   let slug = Session_slug.sanitize (Option.value session_opt ~default:"default") in
   match req with
-  | Open { argv; rows; cols; cwd; env; wait_ms; replace } ->
-    handle_open st slug ~argv ~rows ~cols ~cwd ~env ~wait_ms ~replace
+  | Open { argv; rows; cols; cwd; env; wait_ms; replace; unsandboxed } ->
+    handle_open
+      st
+      ~is_admin
+      slug
+      ~argv
+      ~rows
+      ~cols
+      ~cwd
+      ~env
+      ~wait_ms
+      ~replace
+      ~unsandboxed
   | Screen { format; scrollback; diff; max_lines; row; rect } ->
     handle_screen st slug ~format ~scrollback ~diff ~max_lines ~row ~rect
   | Send { text; enter; paste; wait_ms } ->
@@ -1309,12 +1361,19 @@ let handle_request st ~session_opt req =
       |> List.sort ~compare:(fun a b -> String.compare a.slug b.slug)
       |> List.map ~f:Session.status_json
     in
+    let admin_sock_json =
+      match st.config.admin_socket_path with
+      | Some p when st.config.allow_unsandboxed_admin -> `String p
+      | _ -> `Null
+    in
     return
       (Envelope.success
          (`Assoc
            [ "host_daemon", `Bool st.config.is_host
            ; "pid", `Int (Core_unix.getpid () |> Pid.to_int)
            ; "socket", `String st.config.socket_path
+           ; "admin_socket", admin_sock_json
+           ; "allow_unsandboxed_admin", `Bool st.config.allow_unsandboxed_admin
            ; "sandbox", Sandbox_policy.to_yojson st.config.sandbox
            ; "allow_cwds", `List (List.map st.config.allow_cwds ~f:(fun d -> `String d))
            ; "uptime_s", `Float (Float.round_decimal ~decimal_digits:1 uptime_s)
@@ -1430,76 +1489,94 @@ let run_server (config : daemon_config) =
       }
     in
     let seq = Throttle.Sequencer.create ~continue_on_error:true () in
+    let make_handler ~is_admin _addr reader writer =
+      match%bind Reader.read_line reader with
+      | `Eof -> return ()
+      | `Ok line ->
+        (match Yojson.Safe.from_string line with
+         | exception exn ->
+           let resp =
+             Envelope.failure
+               ~domain:Error_domain.Protocol
+               ~code:"INVALID_JSON"
+               ~message:(Exn.to_string exn)
+               ()
+           in
+           Writer.write_line writer (Envelope.to_json_string resp);
+           Writer.flushed writer
+         | `Assoc fields as json ->
+           let is_attach =
+             match List.Assoc.find fields "op" ~equal:String.equal with
+             | Some (`String "attach") -> true
+             | _ -> false
+           in
+           if is_attach
+           then (
+             let slug =
+               match List.Assoc.find fields "session" ~equal:String.equal with
+               | Some (`String s) -> Session_slug.sanitize s
+               | _ -> "default"
+             in
+             let rows =
+               match List.Assoc.find fields "rows" ~equal:String.equal with
+               | Some (`Int n) -> Some n
+               | _ -> None
+             in
+             let cols =
+               match List.Assoc.find fields "cols" ~equal:String.equal with
+               | Some (`Int n) -> Some n
+               | _ -> None
+             in
+             handle_attach_stream st ~slug ~rows ~cols reader writer)
+           else (
+             let%bind resp =
+               match request_of_yojson json with
+               | Error msg ->
+                 return
+                   (Envelope.failure
+                      ~domain:Error_domain.Protocol
+                      ~code:"INVALID_REQUEST"
+                      ~message:msg
+                      ())
+               | Ok (session_opt, req) ->
+                 Throttle.enqueue seq (fun () ->
+                   handle_request st ~is_admin ~session_opt req)
+             in
+             Writer.write_line writer (Envelope.to_json_string resp);
+             Writer.flushed writer)
+         | _ ->
+           let resp =
+             Envelope.failure
+               ~domain:Error_domain.Protocol
+               ~code:"INVALID_REQUEST"
+               ~message:"Request must be a JSON object"
+               ()
+           in
+           Writer.write_line writer (Envelope.to_json_string resp);
+           Writer.flushed writer)
+    in
     let%bind server =
       Tcp.Server.create
         ~on_handler_error:`Ignore
         (Tcp.Where_to_listen.of_file config.socket_path)
-        (fun _addr reader writer ->
-          match%bind Reader.read_line reader with
-          | `Eof -> return ()
-          | `Ok line ->
-            (match Yojson.Safe.from_string line with
-             | exception exn ->
-               let resp =
-                 Envelope.failure
-                   ~domain:Error_domain.Protocol
-                   ~code:"INVALID_JSON"
-                   ~message:(Exn.to_string exn)
-                   ()
-               in
-               Writer.write_line writer (Envelope.to_json_string resp);
-               Writer.flushed writer
-             | `Assoc fields as json ->
-               let is_attach =
-                 match List.Assoc.find fields "op" ~equal:String.equal with
-                 | Some (`String "attach") -> true
-                 | _ -> false
-               in
-               if is_attach
-               then (
-                 let slug =
-                   match List.Assoc.find fields "session" ~equal:String.equal with
-                   | Some (`String s) -> Session_slug.sanitize s
-                   | _ -> "default"
-                 in
-                 let rows =
-                   match List.Assoc.find fields "rows" ~equal:String.equal with
-                   | Some (`Int n) -> Some n
-                   | _ -> None
-                 in
-                 let cols =
-                   match List.Assoc.find fields "cols" ~equal:String.equal with
-                   | Some (`Int n) -> Some n
-                   | _ -> None
-                 in
-                 handle_attach_stream st ~slug ~rows ~cols reader writer)
-               else (
-                 let%bind resp =
-                   match request_of_yojson json with
-                   | Error msg ->
-                     return
-                       (Envelope.failure
-                          ~domain:Error_domain.Protocol
-                          ~code:"INVALID_REQUEST"
-                          ~message:msg
-                          ())
-                   | Ok (session_opt, req) ->
-                     Throttle.enqueue seq (fun () -> handle_request st ~session_opt req)
-                 in
-                 Writer.write_line writer (Envelope.to_json_string resp);
-                 Writer.flushed writer)
-             | _ ->
-               let resp =
-                 Envelope.failure
-                   ~domain:Error_domain.Protocol
-                   ~code:"INVALID_REQUEST"
-                   ~message:"Request must be a JSON object"
-                   ()
-               in
-               Writer.write_line writer (Envelope.to_json_string resp);
-               Writer.flushed writer))
+        (make_handler ~is_admin:false)
     in
     (try Core_unix.chmod config.socket_path ~perm:0o600 with _ -> ());
+    let%bind admin_server_opt =
+      match config.admin_socket_path with
+      | Some admin_sock when config.is_host && config.allow_unsandboxed_admin ->
+        Paths.ensure_dir (Filename.dirname admin_sock);
+        (try Core_unix.unlink admin_sock with _ -> ());
+        let%map srv =
+          Tcp.Server.create
+            ~on_handler_error:`Ignore
+            (Tcp.Where_to_listen.of_file admin_sock)
+            (make_handler ~is_admin:true)
+        in
+        (try Core_unix.chmod admin_sock ~perm:0o600 with _ -> ());
+        Some (admin_sock, srv)
+      | _ -> return None
+    in
     (* Idle watchdog when idle_timeout_s > 0 *)
     if config.idle_timeout_s > 0
     then
@@ -1520,6 +1597,13 @@ let run_server (config : daemon_config) =
     Signal.handle Signal.terminating ~f:(fun _ -> Ivar.fill_if_empty st.shutdown_ivar ());
     let%bind () = Ivar.read st.shutdown_ivar in
     let%bind () = Tcp.Server.close server in
+    let%bind () =
+      match admin_server_opt with
+      | None -> return ()
+      | Some (admin_sock, srv) ->
+        let%map () = Tcp.Server.close srv in
+        (try Core_unix.unlink admin_sock with _ -> ())
+    in
     let remaining = Hashtbl.data st.sessions in
     Hashtbl.clear st.sessions;
     let%bind () = Deferred.List.iter ~how:`Sequential remaining ~f:Session.close in
@@ -1661,6 +1745,67 @@ let resolve_target_socket ~slug ~auto_start_session =
                     "If running inside a sandbox (such as srt), ask the user to start `ixtty \
                      serve` outside the sandbox and retry."
                   ()))))
+;;
+
+let probe_socket sock_path =
+  if not (Stdlib.Sys.file_exists sock_path)
+  then return `Missing
+  else (
+    match%map
+      Clock.with_timeout
+        (Time_float.Span.of_ms 500.)
+        (Monitor.try_with (fun () ->
+           Tcp.with_connection (Tcp.Where_to_connect.of_file sock_path) (fun _ _ _ ->
+             return ())))
+    with
+    | `Result (Ok ()) -> `Reachable
+    | `Result (Error exn) ->
+      let msg = Exn.to_string exn in
+      if String.is_substring msg ~substring:"Operation not permitted"
+         || String.is_substring msg ~substring:"Permission denied"
+      then `Denied msg
+      else `Unreachable msg
+    | `Timeout -> `Unreachable "timeout")
+;;
+
+let resolve_admin_socket ~slug =
+  match Sys.getenv "IXTTY_ADMIN_SOCKET" with
+  | Some sock when not (String.is_empty sock) -> return (Ok sock)
+  | _ ->
+    let admin_sock = Paths.admin_socket_path () in
+    (match%bind probe_socket admin_sock with
+     | `Reachable -> return (Ok admin_sock)
+     | `Denied _ ->
+       return
+         (Error
+            (Envelope.failure
+               ~domain:Error_domain.Environment
+               ~code:"UNSANDBOXED_REQUIRES_HOST"
+               ~message:
+                 "Unsandboxed ixtty sessions cannot be opened from inside the sandbox (admin \
+                  control socket denied)."
+               ~next:
+                 "Request explicit host-approved unsandboxed execution outside the sandbox (for \
+                  example, `shell_command` with `no_sandbox=true` in ellama) and re-run `ixtty \
+                  open --unsandboxed`."
+               ()))
+     | `Missing | `Unreachable _ ->
+       let host_sock = Paths.host_socket_path () in
+       if%bind socket_reachable host_sock
+       then
+         return
+           (Error
+              (Envelope.failure
+                 ~domain:Error_domain.Environment
+                 ~code:"UNSANDBOXED_REQUIRES_HOST"
+                 ~message:
+                   "Host daemon is running, but its admin control socket is unavailable (either \
+                    running inside a sandbox or host daemon started with --forbid-unsandboxed)."
+                 ~next:
+                   "Ensure `ixtty serve` is running without `--forbid-unsandboxed`, and run \
+                    `ixtty open --unsandboxed` on the host outside the sandbox."
+                 ()))
+       else resolve_target_socket ~slug ~auto_start_session:true)
 ;;
 
 let attach_client ~slug =
