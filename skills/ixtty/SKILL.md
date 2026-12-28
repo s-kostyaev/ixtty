@@ -25,19 +25,24 @@ compact JSON envelopes (`ok`, `result`, `error`, `next`).
    Returns `running`, `exit_code`, `alt_screen`, `title`, `cursor`, `sandbox`,
    and the initial rendered `screen`.
 
-2. **Send text or named keys** (built-in settle wait + compact `changed_lines`
-   delta):
+2. **Send literal text (`send`) vs. named keys/chords (`key`)** (built-in settle
+   wait + compact `changed_lines` delta):
    ```console
    ixtty send --session app --enter "help"
    ixtty send --session app --paste "multi-line text"
+   ixtty key --session app Backspace
    ixtty key --session app Down Down Enter
-   ixtty key --session app Ctrl+c
+   ixtty key --session app Ctrl+x Ctrl+s
    ixtty key --session app --repeat 3 Tab
    ```
-   Supported key names: `Enter`, `Tab`, `Shift+Tab` / `BackTab`, `Backspace`,
-   `Escape`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`,
-   `PageDown`, `Insert`, `Delete`, `F1`..`F24`, single UTF-8 chars, and
-   modifiers `Ctrl+`/`C-`, `Alt+`/`M-`, `Shift+`/`S-`.
+   - `ixtty send` takes **positional** literal text (there is no `--text` flag)
+     and types it verbatim — **never** pass key names (`Backspace`, `Enter`,
+     `Ctrl+x`) to `send`.
+   - `ixtty key` sends named keys and chords as separate arguments. Supported
+     key names: `Enter`, `Tab`, `Shift+Tab` / `BackTab`, `Backspace`, `Escape`,
+     `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`,
+     `PageDown`, `Insert`, `Delete`, `F1`..`F24`, single UTF-8 chars, and
+     modifiers `Ctrl+`/`C-`, `Alt+`/`M-`, `Shift+`/`S-`.
 
 3. **Wait on terminal state** (event-driven — never use shell `sleep` loops):
    ```console
@@ -61,8 +66,9 @@ compact JSON envelopes (`ok`, `result`, `error`, `next`).
    ixtty handoff --session app --reason "Enter SSH passphrase"
    ```
    Ask the user to run the returned `ixtty attach --session app` command in
-   their terminal and press `Ctrl+]` to detach when finished. After they detach,
-   resume with `ixtty screen --session app`.
+   their terminal (`attach` auto-detaches when the process exits, or the user
+   can press `Ctrl+]` to detach early). After they finish, resume with
+   `ixtty screen --session app`.
 
 6. **Inspect status, list sessions, and clean up**:
    ```console
@@ -93,6 +99,7 @@ compact JSON envelopes (`ok`, `result`, `error`, `next`).
   ```
   This launches only that single session unsandboxed without restarting
   `ixtty serve` or interrupting any running sandboxed sessions. Subsequent
-  `screen`/`send`/`key`/`wait`/`close` calls work normally.
+  `screen`/`send`/`key`/`wait`/`close` calls use the normal agent socket and do
+  **not** need `no_sandbox=true`.
 - Check host daemon state with `ixtty serve --status` and stop it with
   `ixtty serve --stop` (pass `--forbid-unsandboxed` to disable the admin socket).
