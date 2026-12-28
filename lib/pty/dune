@@ -1,0 +1,15 @@
+(library
+ (name ixtty_pty)
+ (public_name ixtty.pty)
+ (libraries core core_unix)
+ (foreign_stubs
+  (language c)
+  (names pty_stubs))
+ (c_library_flags (:include c_library_flags.sexp))
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (targets c_library_flags.sexp)
+ (action
+  (run ./config/discover.exe)))

@@ -1,0 +1,16 @@
+(executable
+ (name main)
+ (public_name ixtty)
+ (package ixtty)
+ (libraries
+  async
+  async_unix
+  core
+  core_unix
+  ixtty_core
+  ixtty_daemon
+  ixtty_protocol
+  ixtty_pty
+  yojson)
+ (preprocess
+  (pps ppx_jane)))

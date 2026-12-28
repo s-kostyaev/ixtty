@@ -1,0 +1,5 @@
+(install
+ (section share)
+ (files
+  (ixtty/SKILL.md as skills/ixtty/SKILL.md)
+  (ixtty/references/tui-debugging.md as skills/ixtty/references/tui-debugging.md)))

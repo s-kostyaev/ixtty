@@ -1,0 +1,16 @@
+(library
+ (name ixtty_vt)
+ (public_name ixtty.vt)
+ (libraries core ixtty_core)
+ (foreign_stubs
+  (language c)
+  (names vterm_stubs)
+  (flags (:standard (:include c_flags.sexp))))
+ (c_library_flags (:include c_library_flags.sexp))
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (targets c_flags.sexp c_library_flags.sexp)
+ (action
+  (run ./config/discover.exe)))

@@ -1,0 +1,17 @@
+(library
+ (name ixtty_daemon)
+ (public_name ixtty.daemon)
+ (libraries
+  async
+  async_unix
+  core
+  core_unix
+  core_unix.filename_unix
+  ixtty_core
+  ixtty_protocol
+  ixtty_pty
+  ixtty_vt
+  str
+  yojson)
+ (preprocess
+  (pps ppx_jane)))

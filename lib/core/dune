@@ -1,0 +1,6 @@
+(library
+ (name ixtty_core)
+ (public_name ixtty.core)
+ (libraries core yojson)
+ (preprocess
+  (pps ppx_jane)))

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: ocaml/opam:ubuntu-24.04-ocaml-5.4
+      options: --user root
+    env:
+      OPAMROOT: /home/opam/.opam
+      OPAMYES: "true"
+      OPAMCOLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system tools and libvterm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq pkg-config libvterm-dev python3
+          chown -R opam:opam "$GITHUB_WORKSPACE"
+
+      - name: Cache opam switch
+        id: opam-cache
+        uses: actions/cache@v4
+        with:
+          path: /home/opam/.opam
+          key: opam-ubuntu-24.04-5.4-${{ hashFiles('ixtty.opam', 'dune-project') }}
+          restore-keys: |
+            opam-ubuntu-24.04-5.4-
+
+      - name: Install OCaml dependencies
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        run: |
+          chown -R opam:opam /home/opam/.opam
+          sudo -u opam env HOME=/home/opam OPAMROOT="$OPAMROOT" OPAMYES="$OPAMYES" OPAMCOLOR="$OPAMCOLOR" bash -eo pipefail -c '
+            opam repo set-url default https://opam.ocaml.org
+            opam update
+            opam install . --deps-only --with-test --yes
+          '
+
+      - name: Build and test
+        run: |
+          sudo -u opam env HOME=/home/opam OPAMROOT="$OPAMROOT" OPAMYES="$OPAMYES" OPAMCOLOR="$OPAMCOLOR" bash -eo pipefail -c '
+            eval $(opam env)
+            dune build @install
+            dune runtest
+          '

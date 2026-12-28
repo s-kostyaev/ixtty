@@ -1,0 +1,9 @@
+(library
+ (name ixtty_tests)
+ (libraries core ixtty_core ixtty_protocol ixtty_vt yojson)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane ppx_expect)))
+
+(cram
+ (deps %{bin:ixtty}))
