@@ -1,0 +1,154 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (for example v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    container:
+      image: ocaml/opam:ubuntu-24.04-ocaml-5.4
+      options: --user root
+    env:
+      OPAMROOT: /home/opam/.opam
+      OPAMYES: "true"
+      OPAMCOLOR: always
+      IXTTY_STATIC_VTERM: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system tools and libvterm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq pkg-config libvterm-dev python3
+          chown -R opam:opam "$GITHUB_WORKSPACE"
+
+      - name: Cache opam switch
+        id: opam-cache
+        uses: actions/cache@v4
+        with:
+          path: /home/opam/.opam
+          key: opam-ubuntu-24.04-5.4-${{ hashFiles('ixtty.opam', 'dune-project') }}
+          restore-keys: |
+            opam-ubuntu-24.04-5.4-
+
+      - name: Install OCaml dependencies
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        run: |
+          chown -R opam:opam /home/opam/.opam
+          sudo -u opam env HOME=/home/opam OPAMROOT="$OPAMROOT" OPAMYES="$OPAMYES" OPAMCOLOR="$OPAMCOLOR" bash -eo pipefail -c '
+            opam repo set-url default https://opam.ocaml.org
+            opam update
+            opam install . --deps-only --with-test --yes
+          '
+
+      - name: Build and verify release binary
+        run: |
+          sudo -u opam env HOME=/home/opam OPAMROOT="$OPAMROOT" OPAMYES="$OPAMYES" OPAMCOLOR="$OPAMCOLOR" IXTTY_STATIC_VTERM=1 bash -eo pipefail -c '
+            eval $(opam env)
+            dune build --profile release @install
+            dune runtest
+          '
+
+      - name: Resolve release tag
+        id: resolve_tag
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package and verify assets
+        run: |
+          bash scripts/release/package_assets.sh "${{ steps.resolve_tag.outputs.value }}"
+          bash scripts/release/verify_packaged_assets.sh "${{ steps.resolve_tag.outputs.value }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ixtty-release-linux
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-15
+    env:
+      IXTTY_STATIC_VTERM: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libvterm and pkg-config
+        run: brew install libvterm pkg-config jq
+
+      - name: Setup OCaml
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: 5.4.x
+          dune-cache: true
+
+      - name: Install OCaml dependencies
+        run: opam install . --deps-only --with-test --yes
+
+      - name: Build and test release binary
+        run: |
+          opam exec -- dune build --profile release @install
+          opam exec -- dune runtest
+
+      - name: Resolve release tag
+        id: resolve_tag
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package and verify assets
+        run: |
+          bash scripts/release/package_assets.sh "${{ steps.resolve_tag.outputs.value }}"
+          bash scripts/release/verify_packaged_assets.sh "${{ steps.resolve_tag.outputs.value }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ixtty-release-macos
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Resolve release tag
+        id: resolve_tag
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.resolve_tag.outputs.value }}
+          files: dist/**/*.tar.gz*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

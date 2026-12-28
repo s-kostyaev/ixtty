@@ -8,15 +8,34 @@ swappable VT engine (`libvterm` by default), enforces host-side sandboxing
 (`srt`) without allowing the agent to bypass it, and supports interactive user
 attach/handoff over a warm Unix-socket daemon.
 
-## Requirements
+## Installation
 
-- OCaml >= 5.2, Dune >= 3.18
-- `libvterm`:
-  - macOS: `brew install libvterm`
-  - Debian/Ubuntu: `sudo apt-get install libvterm-dev pkg-config`
-- Optional: `srt` (Sandbox Runtime) for host-side command sandboxing
+### Homebrew (macOS & Linux, no OCaml required)
 
-## Build and install
+```console
+brew install s-kostyaev/tap/ixtty
+```
+
+### Prebuilt binaries (GitHub Releases, no OCaml required)
+
+Download the archive for your platform (`darwin-arm64` or `linux-x86_64`) from
+[GitHub Releases](https://github.com/s-kostyaev/ixtty/releases/latest) —
+`libvterm` is statically linked into release binaries so no runtime libraries
+are required:
+
+```console
+tar -xzf ixtty-v0.1.0-darwin-arm64.tar.gz
+install -m 755 ixtty-v0.1.0-darwin-arm64/bin/ixtty /usr/local/bin/ixtty
+```
+
+The bundled agent skill is included inside the archive under
+`share/ixtty/skills/ixtty` (or `$(brew --prefix)/share/ixtty/skills/ixtty`
+when installed via Homebrew).
+
+### Build from source (OCaml >= 5.2, Dune >= 3.18)
+
+System dependency: `libvterm` (`brew install libvterm` on macOS,
+`sudo apt-get install libvterm-dev pkg-config` on Debian/Ubuntu).
 
 ```console
 opam install . --deps-only --with-test
@@ -24,6 +43,9 @@ dune build @install
 dune runtest
 dune install
 ```
+
+Optional runtime dependency: `srt` (Sandbox Runtime) for host-side command
+sandboxing.
 
 ## Quick start
 
