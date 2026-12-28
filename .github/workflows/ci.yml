@@ -16,7 +16,7 @@ jobs:
       OPAMYES: "true"
       OPAMCOLOR: always
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install system tools and libvterm
         run: |
@@ -26,7 +26,7 @@ jobs:
 
       - name: Cache opam switch
         id: opam-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /home/opam/.opam
           key: opam-ubuntu-24.04-5.4-${{ hashFiles('ixtty.opam', 'dune-project') }}

@@ -26,7 +26,7 @@ jobs:
       OPAMCOLOR: always
       IXTTY_STATIC_VTERM: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install system tools and build PIC static libvterm
         run: |
@@ -43,7 +43,7 @@ jobs:
 
       - name: Cache opam switch
         id: opam-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /home/opam/.opam
           key: opam-ubuntu-24.04-5.4-${{ hashFiles('ixtty.opam', 'dune-project') }}
@@ -84,7 +84,7 @@ jobs:
           bash scripts/release/verify_packaged_assets.sh "${{ steps.resolve_tag.outputs.value }}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ixtty-release-linux
           path: dist/*.tar.gz*
@@ -95,7 +95,7 @@ jobs:
     env:
       IXTTY_STATIC_VTERM: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install libvterm and pkg-config
         run: brew install libvterm pkg-config jq
@@ -130,7 +130,7 @@ jobs:
           bash scripts/release/verify_packaged_assets.sh "${{ steps.resolve_tag.outputs.value }}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ixtty-release-macos
           path: dist/*.tar.gz*
@@ -141,7 +141,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download packaged artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
 
@@ -156,7 +156,7 @@ jobs:
           fi
 
       - name: Publish GitHub release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.resolve_tag.outputs.value }}
           files: dist/**/*.tar.gz*
