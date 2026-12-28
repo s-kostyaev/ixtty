@@ -136,6 +136,7 @@ module Session = struct
     ; mutable attach_writers : (int * (string -> unit)) list
     ; mutable next_attach_id : int
     ; mutable waiters : unit Ivar.t list
+    ; exited_ivar : unit Ivar.t
     ; closed_ivar : unit Ivar.t
     }
 
@@ -166,6 +167,7 @@ module Session = struct
         t.running <- false;
         t.exit_status <- Some status;
         t.seq <- t.seq + 1;
+        Ivar.fill_if_empty t.exited_ivar ();
         notify_waiters t)
   ;;
 
@@ -230,6 +232,7 @@ module Session = struct
                  then (
                    t.running <- false;
                    t.seq <- t.seq + 1;
+                   Ivar.fill_if_empty t.exited_ivar ();
                    notify_waiters t);
                  return ())
                else (
@@ -274,6 +277,7 @@ module Session = struct
       ; attach_writers = []
       ; next_attach_id = 1
       ; waiters = []
+      ; exited_ivar = Ivar.create ()
       ; closed_ivar = Ivar.create ()
       }
     in
@@ -348,6 +352,7 @@ module Session = struct
         else return ())
       else return ()
     in
+    Ivar.fill_if_empty t.exited_ivar ();
     Ivar.fill_if_empty t.closed_ivar ();
     notify_waiters t;
     let%bind () =
@@ -1403,46 +1408,69 @@ let handle_attach_stream st ~slug ~rows ~cols reader writer =
     Writer.write_line writer (Envelope.to_json_string env_err);
     Writer.flushed writer
   | Ok s ->
+    Session.reap_if_exited s;
     let ack =
       Envelope.success
         (`Assoc
           [ "attached", `Bool true
           ; "session", `String slug
+          ; "running", `Bool s.running
           ; "detach_key", `String "Ctrl+]"
           ])
     in
     Writer.write_line writer (Envelope.to_json_string ack);
     let%bind () = Writer.flushed writer in
-    (match rows, cols with
-     | Some r, Some c when r > 0 && c > 0 ->
-       (try
-          Ixtty_vt.Default.resize s.vt ~rows:r ~cols:c;
-          Ixtty_pty.set_winsize s.pty ~rows:r ~cols:c
-        with
-        | _ -> ())
-     | _ -> ());
+    if s.running
+    then (
+      match rows, cols with
+      | Some r, Some c when r > 0 && c > 0 ->
+        (try
+           Ixtty_vt.Default.resize s.vt ~rows:r ~cols:c;
+           Ixtty_pty.set_winsize s.pty ~rows:r ~cols:c
+         with
+         | _ -> ())
+      | _ -> ());
     (* Replay initial screen so the attaching user immediately sees current state *)
     let snap = Ixtty_vt.Default.snapshot s.vt in
-    Writer.write writer ("\x1b[2J\x1b[H" ^ Screen.plain_text snap);
-    let id = s.next_attach_id in
-    s.next_attach_id <- id + 1;
-    let push_chunk chunk =
-      if not (Writer.is_closed writer) then Writer.write writer chunk
+    let plain =
+      String.substr_replace_all (Screen.plain_text snap) ~pattern:"\n" ~with_:"\r\n"
     in
-    s.attach_writers <- (id, push_chunk) :: s.attach_writers;
-    let buf = Bytes.create 4096 in
-    let rec read_client () =
-      match%bind Reader.read reader buf with
-      | `Eof -> return ()
-      | `Ok n ->
-        let chunk = Bytes.To_string.sub buf ~pos:0 ~len:n in
-        ignore (Ixtty_pty.write_all s.pty chunk : (unit, string) Result.t);
-        s.last_activity_at <- Time_float.now ();
-        read_client ()
+    let banner =
+      if snap.alt_screen
+      then ""
+      else if s.running
+      then sprintf "[ixtty: attached to '%s' — press Ctrl+] to detach]\r\n" slug
+      else sprintf "[ixtty: session '%s' already exited]\r\n" slug
     in
-    let%bind () = read_client () in
-    s.attach_writers <- List.filter s.attach_writers ~f:(fun (wid, _) -> wid <> id);
-    return ()
+    Writer.write writer ("\x1b[2J\x1b[H" ^ banner ^ plain);
+    if not s.running
+    then Writer.flushed writer
+    else (
+      let id = s.next_attach_id in
+      s.next_attach_id <- id + 1;
+      let push_chunk chunk =
+        if not (Writer.is_closed writer) then Writer.write writer chunk
+      in
+      s.attach_writers <- (id, push_chunk) :: s.attach_writers;
+      let buf = Bytes.create 4096 in
+      let rec read_client () =
+        match%bind
+          Deferred.choose
+            [ Deferred.choice (Reader.read reader buf) (fun r -> `Read r)
+            ; Deferred.choice (Ivar.read s.exited_ivar) (fun () -> `Exited)
+            ; Deferred.choice (Ivar.read s.closed_ivar) (fun () -> `Closed)
+            ]
+        with
+        | `Exited | `Closed | `Read `Eof -> return ()
+        | `Read (`Ok n) ->
+          let chunk = Bytes.To_string.sub buf ~pos:0 ~len:n in
+          ignore (Ixtty_pty.write_all s.pty chunk : (unit, string) Result.t);
+          s.last_activity_at <- Time_float.now ();
+          read_client ()
+      in
+      let%bind () = read_client () in
+      s.attach_writers <- List.filter s.attach_writers ~f:(fun (wid, _) -> wid <> id);
+      if not (Writer.is_closed writer) then Writer.flushed writer else return ())
 ;;
 
 let acquire_lock_with_retry ~lock_path ~attempts =
@@ -1870,7 +1898,7 @@ let attach_client ~slug =
             let rec loop () =
               match%bind Reader.read reader buf with
               | `Eof ->
-                Ivar.fill_if_empty detach_ivar ();
+                Ivar.fill_if_empty detach_ivar `Session_ended;
                 return ()
               | `Ok n ->
                 Writer.write stdout_w (Bytes.To_string.sub buf ~pos:0 ~len:n);
@@ -1884,7 +1912,8 @@ let attach_client ~slug =
             let rec loop () =
               match%bind Reader.read stdin_r buf with
               | `Eof ->
-                Ivar.fill_if_empty detach_ivar ();
+                (* Non-TTY stdin EOF (e.g. piped input): stop sending input but
+                   keep draining daemon output until the session exits. *)
                 return ()
               | `Ok n ->
                 let chunk = Bytes.To_string.sub buf ~pos:0 ~len:n in
@@ -1895,10 +1924,10 @@ let attach_client ~slug =
                    then (
                      Writer.write writer (String.prefix chunk idx);
                      let%bind () = Writer.flushed writer in
-                     Ivar.fill_if_empty detach_ivar ();
+                     Ivar.fill_if_empty detach_ivar `User_detach;
                      return ())
                    else (
-                     Ivar.fill_if_empty detach_ivar ();
+                     Ivar.fill_if_empty detach_ivar `User_detach;
                      return ())
                  | None ->
                    Writer.write writer chunk;
@@ -1909,8 +1938,12 @@ let attach_client ~slug =
           in
           don't_wait_for (pump_from_daemon ());
           don't_wait_for (pump_from_stdin ());
-          let%bind () = Ivar.read detach_ivar in
+          let%bind reason = Ivar.read detach_ivar in
           cleanup ();
-          printf "\r\n[ixtty: detached from session '%s']\r\n%!" slug;
+          (match reason with
+           | `User_detach ->
+             printf "\r\n[ixtty: detached from session '%s']\r\n%!" slug
+           | `Session_ended ->
+             printf "\r\n[ixtty: session '%s' ended]\r\n%!" slug);
           return 0))
 ;;

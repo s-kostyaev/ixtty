@@ -72,6 +72,26 @@ Drive the interactive TUI end-to-end:
   $ ixtty handoff --session tui --reason "Need user input" | jq -r '[.ok, .result.handoff, .result.attach_command] | @tsv'
   true	true	ixtty attach --session tui
 
+Verify attach detaches cleanly on Ctrl+] (0x1d) while session stays running:
+
+  $ printf '\035' | ixtty attach --session tui | tr -d '\r' | grep -F "[ixtty: detached from session 'tui']"
+  [ixtty: detached from session 'tui']
+  $ ixtty status --session tui | jq -r '.result.running'
+  true
+
+Verify attach auto-exits when the session process exits, and does not hang on already-exited sessions:
+
+  $ ixtty open --session pin --cwd "$PWD/allowed_dir" -- sh -c 'printf "PIN:\n"; IFS= read -r p; echo "GOT:$p"' | jq -r '.ok'
+  true
+  $ printf '1234\n' | ixtty attach --session pin | tr -d '\r' | grep -E "GOT:1234|\[ixtty: session 'pin' ended\]" | sort -u
+  GOT:1234
+  [ixtty: session 'pin' ended]
+  $ ixtty attach --session pin </dev/null | tr -d '\r' | grep -oE "\[ixtty: session 'pin' (already exited|ended)\]"
+  [ixtty: session 'pin' already exited]
+  [ixtty: session 'pin' ended]
+  $ ixtty close --session pin | jq -r '.result.closed'
+  true
+
 Verify forged unsandboxed open over agent host.sock is strictly rejected:
 
   $ HOST_SOCK=$(ixtty serve --status | jq -r '.result.socket')
