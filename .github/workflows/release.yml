@@ -28,11 +28,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install system tools and libvterm
+      - name: Install system tools and build PIC static libvterm
         run: |
           sudo apt-get update
-          sudo apt-get install -y jq pkg-config libvterm-dev python3
-          chown -R opam:opam "$GITHUB_WORKSPACE"
+          sudo apt-get install -y jq pkg-config libvterm-dev python3 curl gcc
+          mkdir -p /tmp/vterm-build /opt/libvterm-pic/include /opt/libvterm-pic/lib
+          curl -fsSL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz | tar -xz -C /tmp/vterm-build
+          cd /tmp/vterm-build/libvterm-0.3.3
+          gcc -O2 -fPIC -std=c99 -Iinclude -Isrc -c src/*.c
+          ar rcs /opt/libvterm-pic/lib/libvterm.a *.o
+          cp include/*.h /opt/libvterm-pic/include/
+          rm -rf /tmp/vterm-build
+          chown -R opam:opam "$GITHUB_WORKSPACE" /opt/libvterm-pic
 
       - name: Cache opam switch
         id: opam-cache
@@ -55,7 +62,7 @@ jobs:
 
       - name: Build and verify release binary
         run: |
-          sudo -u opam env HOME=/home/opam OPAMROOT="$OPAMROOT" OPAMYES="$OPAMYES" OPAMCOLOR="$OPAMCOLOR" IXTTY_STATIC_VTERM=1 bash -eo pipefail -c '
+          sudo -u opam env HOME=/home/opam OPAMROOT="$OPAMROOT" OPAMYES="$OPAMYES" OPAMCOLOR="$OPAMCOLOR" IXTTY_STATIC_VTERM=1 IXTTY_VTERM_PREFIX=/opt/libvterm-pic bash -eo pipefail -c '
             eval $(opam env)
             dune build --profile release @install
             dune runtest
@@ -63,6 +70,7 @@ jobs:
 
       - name: Resolve release tag
         id: resolve_tag
+        shell: bash
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
@@ -108,6 +116,7 @@ jobs:
 
       - name: Resolve release tag
         id: resolve_tag
+        shell: bash
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
@@ -138,6 +147,7 @@ jobs:
 
       - name: Resolve release tag
         id: resolve_tag
+        shell: bash
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
