@@ -58,6 +58,8 @@ module Paths = struct
     short_sock_path ~tag:"adm" ~dir:(admin_root ()) ~filename:"control.sock"
   ;;
 
+  let admin_srt_settings_path () = Filename.concat (admin_root ()) "srt-settings.json"
+
   let host_lock_path () = Filename.concat (sessions_root ()) "host.lock"
 
   let session_dir ~slug = Filename.concat (sessions_root ()) (Session_slug.sanitize slug)
@@ -71,6 +73,63 @@ module Paths = struct
 
   let ensure_dir dir = Core_unix.mkdir_p ~perm:0o700 dir
 end
+
+let write_private_file ~path ~contents =
+  let tmp = sprintf "%s.tmp.%d" path (Pid.to_int (Core_unix.getpid ())) in
+  let fd =
+    Core_unix.openfile
+      tmp
+      ~mode:
+        [ Core_unix.O_WRONLY
+        ; Core_unix.O_CREAT
+        ; Core_unix.O_TRUNC
+        ; Core_unix.O_CLOEXEC
+        ]
+      ~perm:0o600
+  in
+  Exn.protect
+    ~f:(fun () ->
+      let len = String.length contents in
+      let rec loop pos =
+        if pos < len
+        then (
+          let n = Core_unix.single_write_substring fd ~buf:contents ~pos ~len:(len - pos) in
+          if n > 0 then loop (pos + n))
+      in
+      loop 0)
+    ~finally:(fun () -> try Core_unix.close fd with _ -> ());
+  Core_unix.rename ~src:tmp ~dst:path
+;;
+
+let prepare_srt_pty_sandbox (sandbox : Sandbox_policy.resolved) =
+  match sandbox.strategy with
+  | Sandbox_policy.Direct | Sandbox_policy.Prefix _ -> sandbox
+  | Sandbox_policy.Srt_c { bin; settings } ->
+    let source_path =
+      match settings with
+      | Some p -> Some p
+      | None ->
+        let def = Filename.concat (Paths.home_dir ()) ".srt-settings.json" in
+        if Stdlib.Sys.file_exists def then Some def else None
+    in
+    let raw =
+      match source_path with
+      | Some p -> (try In_channel.read_all p with _ -> "{}")
+      | None -> "{}"
+    in
+    (match Sandbox_policy.ensure_allow_pty_json raw with
+     | Error _ -> sandbox
+     | Ok merged ->
+       (try
+          Paths.ensure_dir (Paths.admin_root ());
+          let dst = Paths.admin_srt_settings_path () in
+          write_private_file ~path:dst ~contents:merged;
+          { Sandbox_policy.mode_name = "srt"
+          ; strategy = Srt_c { bin; settings = Some dst }
+          }
+        with
+        | _ -> sandbox))
+;;
 
 let find_executable_on_path name =
   if String.contains name '/'
@@ -553,7 +612,7 @@ let handle_open
             let session_sandbox =
               if unsandboxed
               then { Sandbox_policy.mode_name = "none"; strategy = Direct }
-              else st.config.sandbox
+              else prepare_srt_pty_sandbox st.config.sandbox
             in
             let session =
               Session.create

@@ -119,3 +119,26 @@ let%expect_test "screen diff and byte ring" =
     escaped: \x1b[31mhi\r\n
     |}]
 ;;
+
+let%expect_test "ensure_allow_pty_json injects allowPty unless explicitly set" =
+  let show label raw =
+    match Sandbox_policy.ensure_allow_pty_json raw with
+    | Error _ -> printf "%s: ERROR\n" label
+    | Ok s ->
+      let json = Yojson.Safe.from_string s in
+      printf "%s: %s\n" label (Yojson.Safe.to_string json)
+  in
+  show "empty" "{}";
+  show "existing" {|{"network":{"allowLocalBinding":true}}|};
+  show "explicit-false" {|{"allowPty":false}|};
+  show "explicit-true" {|{"allowPty":true}|};
+  show "invalid" "not json";
+  [%expect
+    {|
+    empty: {"allowPty":true}
+    existing: {"network":{"allowLocalBinding":true},"allowPty":true}
+    explicit-false: {"allowPty":false}
+    explicit-true: {"allowPty":true}
+    invalid: ERROR
+    |}]
+;;
