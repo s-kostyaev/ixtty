@@ -12,6 +12,6 @@
 
 (rule
  (targets c_flags.sexp c_library_flags.sexp)
- (deps (env_var IXTTY_STATIC_VTERM))
+ (deps (env_var IXTTY_STATIC_VTERM) (env_var IXTTY_VTERM_PREFIX))
  (action
   (run ./config/discover.exe)))

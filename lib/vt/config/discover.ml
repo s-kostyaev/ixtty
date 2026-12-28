@@ -64,18 +64,29 @@ let () =
     let default : C.Pkg_config.package_conf =
       { cflags = []; libs = [ "-lvterm" ] }
     in
+    let from_env_prefix =
+      match Sys.getenv_opt "IXTTY_VTERM_PREFIX" with
+      | Some p when p <> "" -> probe_prefix p
+      | _ -> None
+    in
     let from_pkg_config =
-      match C.Pkg_config.get c with
-      | None -> None
-      | Some pc -> C.Pkg_config.query pc ~package:"vterm"
+      match from_env_prefix with
+      | Some _ -> None
+      | None ->
+        (match C.Pkg_config.get c with
+         | None -> None
+         | Some pc -> C.Pkg_config.query pc ~package:"vterm")
     in
     let conf =
-      match from_pkg_config with
+      match from_env_prefix with
       | Some conf -> conf
       | None ->
-        (match List.find_map probe_prefix homebrew_prefixes with
+        (match from_pkg_config with
          | Some conf -> conf
-         | None -> default)
+         | None ->
+           (match List.find_map probe_prefix homebrew_prefixes with
+            | Some conf -> conf
+            | None -> default))
     in
     let libs =
       if static_requested ()
