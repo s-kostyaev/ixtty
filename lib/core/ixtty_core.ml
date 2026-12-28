@@ -694,6 +694,21 @@ module Sandbox_policy = struct
     "exec " ^ String.concat ~sep:" " (List.map cmd ~f:posix_single_quote)
   ;;
 
+  let ensure_allow_pty_json raw =
+    try
+      match Yojson.Safe.from_string raw with
+      | `Assoc fields ->
+        let fields =
+          if List.Assoc.mem fields "allowPty" ~equal:String.equal
+          then fields
+          else fields @ [ "allowPty", `Bool true ]
+        in
+        Ok (Yojson.Safe.pretty_to_string (`Assoc fields) ^ "\n")
+      | _ -> Error "srt settings JSON must be an object"
+    with
+    | exn -> Error (Exn.to_string exn)
+  ;;
+
   let wrap_argv resolved ~cmd =
     match resolved.strategy with
     | Direct -> cmd

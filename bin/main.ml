@@ -3,7 +3,7 @@ open Async
 open Ixtty_core
 open Ixtty_protocol
 
-let version = "0.1.0"
+let version = "0.1.1"
 
 let print_json_and_exit raw =
   print_endline raw;
