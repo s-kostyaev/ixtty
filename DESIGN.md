@@ -34,8 +34,16 @@ a swappable virtual terminal engine.
    - `--sandbox-cmd "<prefix>"`: custom wrapper prefix (e.g., `bwrap ... --`).
    - `--allow-cwd <dir>` (repeatable): restricts allowed working directories for
      spawned commands.
-   The client CLI (`ixtty open`) and `ixtty.v1` wire protocol contain **no**
-   fields to disable or alter the daemon's sandbox policy.
+   - `--forbid-unsandboxed`: disables the host-only admin control socket so even
+     host callers cannot open per-session unsandboxed PTYs.
+   `ixtty serve` listens on two sockets:
+   - `sessions/host.sock` (agent socket, allowed inside `srt`): unconditionally
+     rejects `unsandboxed: true` (`SANDBOX_BYPASS_DENIED`).
+   - `admin/control.sock` (host-only socket, mode `0700`/`0600`, excluded from
+     `srt`'s `allowUnixSockets`): accepts `ixtty open --unsandboxed` to launch a
+     single unsandboxed session (`sandbox.mode = "none"`) without restarting the
+     daemon or interrupting any running sandboxed sessions. Once opened, the
+     agent can inspect and drive that session normally over `sessions/host.sock`.
 4. **Compact, bounded JSON envelopes.**
    Every non-interactive CLI command prints a single bounded JSON envelope:
    - Success: `{"ok": true, "result": {...}, "next"?: "..."}`

@@ -82,6 +82,17 @@ compact JSON envelopes (`ok`, `result`, `error`, `next`).
   ```
 - When `srt` is installed, `ixtty serve` automatically wraps every spawned PTY
   command in `srt` unless the host user explicitly opts out (`ixtty serve
-  --no-sandbox`). Clients cannot disable or weaken the daemon's sandbox policy.
+  --no-sandbox`). Clients inside the sandbox cannot bypass this policy.
+- **Per-session unsandboxed escape hatch (host-approved only):** `ixtty serve`
+  exposes a host-only `admin/control.sock` (blocked inside `srt`). If a task
+  genuinely requires running a TUI/command outside `srt`, request host-approved
+  unsandboxed execution (for example `shell_command` with `no_sandbox=true` and
+  a clear `reason` in `ellama`) to run:
+  ```console
+  ixtty open --unsandboxed --session app -- <cmd> [args...]
+  ```
+  This launches only that single session unsandboxed without restarting
+  `ixtty serve` or interrupting any running sandboxed sessions. Subsequent
+  `screen`/`send`/`key`/`wait`/`close` calls work normally.
 - Check host daemon state with `ixtty serve --status` and stop it with
-  `ixtty serve --stop`.
+  `ixtty serve --stop` (pass `--forbid-unsandboxed` to disable the admin socket).

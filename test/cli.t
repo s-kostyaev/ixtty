@@ -72,6 +72,21 @@ Drive the interactive TUI end-to-end:
   $ ixtty handoff --session tui --reason "Need user input" | jq -r '[.ok, .result.handoff, .result.attach_command] | @tsv'
   true	true	ixtty attach --session tui
 
+Verify forged unsandboxed open over agent host.sock is strictly rejected:
+
+  $ HOST_SOCK=$(ixtty serve --status | jq -r '.result.socket')
+  $ IXTTY_ADMIN_SOCKET="$HOST_SOCK" ixtty open --unsandboxed --session forged --cwd "$PWD/allowed_dir" -- echo pwned | jq -r '[.ok, .error.domain, .error.code] | @tsv'
+  false	contract	SANDBOX_BYPASS_DENIED
+
+Verify host admin socket opens a single unsandboxed session WITHOUT interrupting the running sandboxed session:
+
+  $ ixtty open --unsandboxed --session host_unbox --cwd "$PWD/allowed_dir" -- sh -c 'echo UNBOX=${IXTTY_SANDBOX_MARKER:-clean}' | jq -r '[.ok, .result.sandbox.mode, (.result.screen | contains("UNBOX=clean"))] | @tsv'
+  true	none	true
+  $ ixtty status --session tui | jq -r '[.ok, .result.running, .result.sandbox.mode] | @tsv'
+  true	true	custom
+  $ ixtty close --session host_unbox | jq -r '[.ok, .result.closed] | @tsv'
+  true	true
+
   $ ixtty send --session tui --enter "quit" | jq -r '.ok'
   true
 
@@ -84,8 +99,14 @@ Drive the interactive TUI end-to-end:
   $ ixtty close --session tui | jq -r '[.ok, .result.closed] | @tsv'
   true	true
 
-Verify stop + immediate restart has no lock race:
+Verify stop + immediate restart has no lock race, and --forbid-unsandboxed blocks admin socket:
 
+  $ ixtty serve --stop | jq -r '[.ok, .result.shutdown] | @tsv'
+  true	true
+  $ ixtty serve --sandbox-cmd "env IXTTY_SANDBOX_MARKER=enforced" --forbid-unsandboxed | jq -r '[.ok, .result.allow_unsandboxed_admin] | @tsv'
+  true	false
+  $ ixtty open --unsandboxed --session denied -- echo nope | jq -r '[.ok, .error.domain, .error.code] | @tsv'
+  false	environment	UNSANDBOXED_REQUIRES_HOST
   $ ixtty serve --stop | jq -r '[.ok, .result.shutdown] | @tsv'
   true	true
   $ ixtty serve --no-sandbox | jq -r '[.ok, .result.sandbox.mode] | @tsv'
