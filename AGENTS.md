@@ -23,6 +23,7 @@ System dependency: `libvterm` (`brew install libvterm` on macOS,
 Run `dune build @install` and `dune runtest` before handing off changes. Also
 run `make live-test` after touching PTY management, `libvterm` bindings, or
 sandbox wrapping.
+Run `make lint-ast` to verify AST lint rules and rule tests.
 
 ## Git workflow
 

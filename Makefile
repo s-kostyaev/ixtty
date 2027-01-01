@@ -14,7 +14,7 @@ live-test:
 	./test/live/run-live-smoke.sh
 
 lint-ast:
-	./scripts/ensure-ast-grep-grammars.sh --langs ocaml,ocamli
+	./scripts/ensure-ast-grep-grammars.sh --langs ocaml
 	ast-grep test --custom-languages allow --skip-snapshot-tests
 	ast-grep scan --custom-languages allow --report-style medium lib bin
 
