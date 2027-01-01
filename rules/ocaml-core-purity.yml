@@ -1,0 +1,21 @@
+id: ocaml-core-purity
+language: ocaml
+severity: error
+files:
+  - 'lib/core/**/*.ml'
+  - '**/lib/core/**/*.ml'
+message: Forbidden impure module reference or FFI declaration in lib/core/ (must stay independent of Async, FFI, clocks, processes, and filesystem I/O).
+note: >-
+  ixtty/AGENTS.md: Keep `lib/core/` pure (no Async, FFI, clocks, processes, or
+  filesystem calls). Inject timestamps or external values as parameters and move
+  I/O, PTY, VT FFI, or daemon orchestration to `lib/pty/`, `lib/vt/`, or `lib/daemon/`.
+rule:
+  any:
+    - kind: external
+    - all:
+        - kind: module_name
+        - regex: '^(Async|Async_unix|Core_unix|Filename_unix|Sys_unix|Unix|Sys|In_channel|Out_channel|Time_float|Time_ns|Ixtty_pty|Ixtty_vt|Ixtty_daemon)$'
+        - inside:
+            any:
+              - kind: module_path
+              - kind: extended_module_path
