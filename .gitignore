@@ -2,3 +2,4 @@ _build/
 *.install
 .DS_Store
 result
+.ast-grep/

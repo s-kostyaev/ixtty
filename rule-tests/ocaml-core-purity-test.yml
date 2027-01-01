@@ -1,0 +1,21 @@
+id: ocaml-core-purity
+valid:
+  - |
+    open! Core
+    let normalize_key s = String.lowercase s
+  - |
+    let elapsed_ms ~now_ms ~started_ms = Int.max 0 (now_ms - started_ms)
+invalid:
+  - |
+    open Async
+    let load () = Deferred.return ()
+  - |
+    let read_it path = In_channel.read_all path
+  - |
+    let now () = Core_unix.gettimeofday ()
+  - |
+    let now () = Time_float.now ()
+  - |
+    let spawn argv = Ixtty_pty.spawn ~argv ~env:[] ~rows:24 ~cols:80 ()
+  - |
+    external raw_probe : int -> int = "ixtty_raw_probe"
